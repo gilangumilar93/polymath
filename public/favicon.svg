@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="POLYMATH">
+  <rect width="32" height="32" rx="6" fill="#12110e"/>
+  <rect x="4" y="5" width="24" height="14" rx="1.5" fill="#f3efe4"/>
+  <rect x="6" y="15" width="12" height="2" fill="#e2a23a"/>
+  <rect x="7" y="23" width="4" height="4" rx="0.6" fill="#6e675c"/>
+  <rect x="14" y="23" width="4" height="4" rx="0.6" fill="#6e675c"/>
+  <rect x="21" y="23" width="4" height="4" rx="0.6" fill="#e2a23a"/>
+</svg>
