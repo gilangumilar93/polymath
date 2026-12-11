@@ -12,6 +12,10 @@ export type Category =
   | "angle";
 
 export type Unit = { id: string; label: string };
+export type CustomUnit = Unit & { scale: number; offset?: number };
+export type CustomUnitMap = Partial<Record<Category, CustomUnit[]>>;
+
+type ScaledUnit = Unit & { si: number; offset?: number };
 
 const LINEAR: Record<Exclude<Category, "temperature" | "data">, { id: string; label: string; si: number }[]> = {
   length: [
@@ -108,6 +112,12 @@ const DATA_IEC = [
   { id: "TiB", label: "tebibyte", si: 1024 ** 4 },
 ];
 
+const TEMPERATURE: ScaledUnit[] = [
+  { id: "C", label: "Celsius", si: 1, offset: 273.15 },
+  { id: "F", label: "Fahrenheit", si: 5 / 9, offset: 273.15 - (32 * 5) / 9 },
+  { id: "K", label: "kelvin", si: 1, offset: 0 },
+];
+
 export const CATEGORIES: { id: Category; label: string }[] = [
   { id: "length", label: "Length" },
   { id: "mass", label: "Mass" },
@@ -122,35 +132,43 @@ export const CATEGORIES: { id: Category; label: string }[] = [
   { id: "angle", label: "Angle" },
 ];
 
-export function unitsFor(cat: Category, iec: boolean): Unit[] {
-  if (cat === "temperature") {
-    return [
-      { id: "C", label: "Celsius" },
-      { id: "F", label: "Fahrenheit" },
-      { id: "K", label: "kelvin" },
-    ];
-  }
-  if (cat === "data") return (iec ? DATA_IEC : DATA_SI).map(({ id, label }) => ({ id, label }));
-  return LINEAR[cat].map(({ id, label }) => ({ id, label }));
+function baseUnitsFor(cat: Category, iec: boolean): ScaledUnit[] {
+  if (cat === "temperature") return TEMPERATURE;
+  if (cat === "data") return iec ? DATA_IEC : DATA_SI;
+  return LINEAR[cat];
 }
 
-function toKelvin(v: number, u: string) {
-  if (u === "C") return v + 273.15;
-  if (u === "F") return ((v - 32) * 5) / 9 + 273.15;
-  return v;
-}
-function fromKelvin(k: number, u: string) {
-  if (u === "C") return k - 273.15;
-  if (u === "F") return ((k - 273.15) * 9) / 5 + 32;
-  return k;
+export function unitsFor(cat: Category, iec: boolean, custom: CustomUnitMap = {}): Unit[] {
+  return [
+    ...baseUnitsFor(cat, iec).map(({ id, label }) => ({ id, label })),
+    ...(custom[cat] ?? []).map(({ id, label }) => ({ id, label })),
+  ];
 }
 
-export function convert(value: number, cat: Category, from: string, to: string, iec: boolean): number {
-  if (from === to) return value;
-  if (cat === "temperature") return fromKelvin(toKelvin(value, from), to);
-  const table = cat === "data" ? (iec ? DATA_IEC : DATA_SI) : LINEAR[cat];
+export function convert(
+  value: number,
+  cat: Category,
+  from: string,
+  to: string,
+  iec: boolean,
+  custom: CustomUnitMap = {},
+): number {
+  const table: ScaledUnit[] = [
+    ...baseUnitsFor(cat, iec),
+    ...(custom[cat] ?? []).map(({ id, label, scale, offset }) => ({
+      id,
+      label,
+      si: scale,
+      offset: offset ?? 0,
+    })),
+  ];
   const a = table.find((u) => u.id === from);
   const b = table.find((u) => u.id === to);
   if (!a || !b) throw new Error("Unknown unit");
+  if (from === to) return value;
+  if (cat === "temperature") {
+    const baseValue = value * a.si + (a.offset ?? 0);
+    return (baseValue - (b.offset ?? 0)) / b.si;
+  }
   return (value * a.si) / b.si;
 }
