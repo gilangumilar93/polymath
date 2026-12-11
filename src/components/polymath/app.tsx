@@ -33,6 +33,56 @@ const STORE = "polymath.v1";
 type Desk = "bench" | "tongues" | "graph" | "bits" | "matrix" | "units" | "theory" | "cipher";
 
 type Hist = { expr: string; result: string };
+type CalcScope = { ans: number; vars: Record<string, number> };
+type EvaluationSnapshot = CalcScope & { expr: string; angle: Angle; result: string };
+type SavedCalculation = EvaluationSnapshot & { id: string; name: string };
+
+function isAngle(value: unknown): value is Angle {
+  return value === "DEG" || value === "RAD" || value === "GRAD";
+}
+
+function readVariables(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(
+      ([name, amount]) =>
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && typeof amount === "number" && Number.isFinite(amount),
+    )
+    .slice(0, 100);
+  return Object.fromEntries(entries) as Record<string, number>;
+}
+
+function readEvaluationSnapshot(value: unknown): EvaluationSnapshot | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (
+    typeof row.expr !== "string" ||
+    !isAngle(row.angle) ||
+    typeof row.ans !== "number" ||
+    !Number.isFinite(row.ans) ||
+    typeof row.result !== "string"
+  ) {
+    return null;
+  }
+  return { expr: row.expr, angle: row.angle, ans: row.ans, vars: readVariables(row.vars), result: row.result };
+}
+
+function readSavedCalculation(value: unknown): SavedCalculation | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const snapshot = readEvaluationSnapshot(row);
+  if (typeof row.id !== "string" || typeof row.name !== "string" || !row.name.trim() || !snapshot) return null;
+  return { ...snapshot, id: row.id, name: row.name.trim() };
+}
+
+function readSharedVariables(value: string | null): Record<string, number> {
+  if (!value) return {};
+  try {
+    return readVariables(JSON.parse(value));
+  } catch {
+    return {};
+  }
+}
 
 const DESKS: { id: Desk; label: string; icon: typeof Calculator }[] = [
   { id: "bench", label: "Bench", icon: Calculator },
@@ -158,6 +208,9 @@ export function Polymath() {
   const [value, setValue] = useState(boot.value);
   const [memory, setMemory] = useState(boot.memory);
   const [history, setHistory] = useState<Hist[]>(boot.history);
+  const [savedCalculations, setSavedCalculations] = useState<SavedCalculation[]>([]);
+  const [saveName, setSaveName] = useState("");
+  const [lastEvaluation, setLastEvaluation] = useState<EvaluationSnapshot | null>(null);
   const [result, setResult] = useState<string | null>(boot.result);
   const [error, setError] = useState<string | null>(boot.error);
   const [desk, setDesk] = useState<Desk>(boot.desk);
@@ -170,6 +223,8 @@ export function Polymath() {
   function writeExpr(next: string) {
     exprRef.current = next;
     setExpr(next);
+    setResult(null);
+    setError(null);
   }
 
   useEffect(() => {
@@ -184,11 +239,13 @@ export function Polymath() {
           value: number;
           memory: number;
           history: Hist[];
+          savedCalculations: unknown;
+          lastEvaluation: unknown;
           result: string | null;
           desk: Desk;
         }>;
         if (typeof data.expr === "string") setExpr(data.expr);
-        if (data.angle === "DEG" || data.angle === "RAD" || data.angle === "GRAD") setAngle(data.angle);
+        if (isAngle(data.angle)) setAngle(data.angle);
         if (data.vars && typeof data.vars === "object") setVars(data.vars);
         if (typeof data.ans === "number") setAns(data.ans);
         if (typeof data.value === "number") setValue(data.value);
@@ -200,11 +257,54 @@ export function Polymath() {
           );
           setHistory(rows.slice(0, 40));
         }
+        if (Array.isArray(data.savedCalculations)) {
+          const saved = data.savedCalculations
+            .map(readSavedCalculation)
+            .filter((row): row is SavedCalculation => row !== null);
+          setSavedCalculations(saved.slice(0, 40));
+        }
+        const snapshot = readEvaluationSnapshot(data.lastEvaluation);
+        if (snapshot) setLastEvaluation(snapshot);
         if (typeof data.result === "string" || data.result === null) setResult(data.result ?? null);
         if (DESKS.some((d) => d.id === data.desk) && data.desk) setDesk(data.desk);
       }
     } catch {
       /* keep the boot formula */
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const sharedExpr = params.get("expr");
+    if (sharedExpr !== null && sharedExpr.trim() && sharedExpr.length <= 10000) {
+      const sharedAngle = isAngle(params.get("angle")) ? (params.get("angle") as Angle) : boot.angle;
+      const parsedAns = params.has("ans") ? Number(params.get("ans")) : 0;
+      const sharedAns = Number.isFinite(parsedAns) ? parsedAns : 0;
+      const sharedVars = readSharedVariables(params.get("vars"));
+      exprRef.current = sharedExpr;
+      setExpr(sharedExpr);
+      setAngle(sharedAngle);
+      setVars(sharedVars);
+      setAns(sharedAns);
+      setDesk("bench");
+      try {
+        const out = run(sharedExpr, { angle: sharedAngle, ans: sharedAns, vars: sharedVars });
+        setVars(out.scope.vars);
+        setAns(out.scope.ans);
+        setValue(out.value);
+        setResult(out.display);
+        setError(null);
+        setHistory((rows) => [{ expr: sharedExpr.trim(), result: out.display }, ...rows].slice(0, 40));
+        setLastEvaluation({
+          expr: sharedExpr.trim(),
+          angle: sharedAngle,
+          ans: sharedAns,
+          vars: sharedVars,
+          result: out.display,
+        });
+      } catch (err) {
+        setResult(null);
+        setError(errorMessage(err));
+        setLastEvaluation(null);
+      }
     }
     setReady(true);
   }, []);
@@ -213,25 +313,54 @@ export function Polymath() {
     if (!ready) return;
     localStorage.setItem(
       STORE,
-      JSON.stringify({ expr, angle, vars, ans, value, memory, history, result, desk }),
+      JSON.stringify({ expr, angle, vars, ans, value, memory, history, savedCalculations, lastEvaluation, result, desk }),
     );
-  }, [ready, expr, angle, vars, ans, value, memory, history, result, desk]);
+  }, [ready, expr, angle, vars, ans, value, memory, history, savedCalculations, lastEvaluation, result, desk]);
 
-  function evaluate(source?: string, nextAngle: Angle = angle) {
+  function evaluate(source?: string, nextAngle: Angle = angle, scope: CalcScope = { ans, vars }) {
     const src = source ?? exprRef.current;
     try {
-      const out = run(src, { angle: nextAngle, ans, vars });
+      const inputScope = { ans: scope.ans, vars: { ...scope.vars } };
+      const out = run(src, { angle: nextAngle, ...inputScope });
       setVars(out.scope.vars);
       setAns(out.scope.ans);
       setValue(out.value);
       setResult(out.display);
       setError(null);
+      setLastEvaluation({ expr: src.trim(), angle: nextAngle, ...inputScope, result: out.display });
       setHistory((h) => [{ expr: src.trim(), result: out.display }, ...h].slice(0, 40));
       requestAnimationFrame(() => inputRef.current?.select());
     } catch (err) {
       setError(errorMessage(err));
       setResult(null);
+      setLastEvaluation(null);
     }
+  }
+
+  function saveCalculation() {
+    const name = saveName.trim();
+    const source = expr.trim();
+    if (!name || !source || result === null) return;
+    const snapshot =
+      lastEvaluation?.expr === source && lastEvaluation.angle === angle
+        ? lastEvaluation
+        : { expr: source, angle, ans, vars: { ...vars }, result };
+    const saved: SavedCalculation = {
+      id: `saved-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      ...snapshot,
+    };
+    setSavedCalculations((rows) => [saved, ...rows.filter((row) => row.name.toLocaleLowerCase() !== name.toLocaleLowerCase())].slice(0, 40));
+    setSaveName("");
+  }
+
+  function loadSavedCalculation(saved: SavedCalculation) {
+    setDesk("bench");
+    setAngle(saved.angle);
+    setVars(saved.vars);
+    setAns(saved.ans);
+    writeExpr(saved.expr);
+    evaluate(saved.expr, saved.angle, { ans: saved.ans, vars: saved.vars });
   }
 
   function insert(text: string, kind: "val" | "op") {
@@ -253,7 +382,6 @@ export function Polymath() {
       caret = start + text.length;
     }
     writeExpr(next);
-    setError(null);
     requestAnimationFrame(() => {
       el?.focus();
       el?.setSelectionRange(caret, caret);
@@ -274,7 +402,6 @@ export function Polymath() {
   function press(key: Key) {
     if (key.action === "ac") {
       writeExpr("");
-      setError(null);
       inputRef.current?.focus();
       return;
     }
@@ -290,6 +417,8 @@ export function Polymath() {
   }
 
   const names = Object.keys(vars);
+  const matchesEvaluation = lastEvaluation?.expr === expr.trim() && lastEvaluation.angle === angle;
+  const sharedScope = matchesEvaluation ? lastEvaluation : { ans, vars };
 
   return (
     <main className="mx-auto min-h-screen w-full min-w-0 max-w-6xl overflow-x-clip px-3 pb-10 sm:px-6">
@@ -316,7 +445,7 @@ export function Polymath() {
         <p className="mt-2 text-xs tracking-wide text-fog">Polyglot instrument · 30 languages</p>
       </header>
 
-      <nav className="scroll-x mb-4 flex flex-nowrap gap-1.5 sm:flex-wrap" aria-label="Desks">
+      <nav className="mb-4 flex flex-wrap gap-1.5" aria-label="Desks">
         {DESKS.map((item) => {
           const Icon = item.icon;
           return (
@@ -355,7 +484,6 @@ export function Polymath() {
                 className="w-full bg-transparent font-mono text-base text-ink outline-none"
                 onChange={(e) => {
                   writeExpr(e.target.value);
-                  setError(null);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -365,7 +493,7 @@ export function Polymath() {
                 }}
               />
               <p className="font-display mt-3 text-5xl leading-none break-all tabular-nums sm:text-6xl" aria-live="polite">
-                {error ? "—" : result}
+                {error || result === null ? "—" : result}
               </p>
               {error ? <p className="mt-2 text-sm">{error}</p> : null}
             </div>
@@ -477,6 +605,15 @@ export function Polymath() {
             </div>
 
             <Tape history={history} onPick={(src) => { writeExpr(src); evaluate(src); }} />
+            <SavedCalculations
+              rows={savedCalculations}
+              name={saveName}
+              canSave={result !== null}
+              onNameChange={setSaveName}
+              onSave={saveCalculation}
+              onLoad={loadSavedCalculation}
+              onRemove={(id) => setSavedCalculations((rows) => rows.filter((row) => row.id !== id))}
+            />
           </div>
           <PreviewRail expr={expr} angle={angle} onOpen={() => setDesk("tongues")} />
         </div>
@@ -506,7 +643,13 @@ export function Polymath() {
               Bench result <span className="text-paper tabular-nums">{result}</span>
             </p>
           ) : null}
-          <TonguesDesk expr={expr} angle={angle} />
+          <TonguesDesk
+            expr={expr}
+            angle={angle}
+            ans={sharedScope.ans}
+            vars={sharedScope.vars}
+            result={result}
+          />
         </div>
       ) : null}
       {desk === "graph" ? <GraphDesk angle={angle} vars={vars} ans={ans} /> : null}
@@ -535,6 +678,78 @@ function Tape({ history, onPick }: { history: Hist[]; onPick: (expr: string) => 
         ))}
       </ul>
     </div>
+  );
+}
+
+function SavedCalculations({
+  rows,
+  name,
+  canSave,
+  onNameChange,
+  onSave,
+  onLoad,
+  onRemove,
+}: {
+  rows: SavedCalculation[];
+  name: string;
+  canSave: boolean;
+  onNameChange: (name: string) => void;
+  onSave: () => void;
+  onLoad: (row: SavedCalculation) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <section className="mt-4">
+      <div className="mb-2 flex items-baseline justify-between gap-3">
+        <h3 className="font-display text-2xl text-paper">Saved calculations</h3>
+        <span className="text-xs text-fog">{rows.length} / 40</span>
+      </div>
+      <form
+        className="mb-3 flex flex-wrap gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSave();
+        }}
+      >
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">Name this calculation</span>
+          <input
+            className="field"
+            value={name}
+            maxLength={60}
+            placeholder="Name this calculation"
+            onChange={(event) => onNameChange(event.target.value)}
+          />
+        </label>
+        <button type="submit" className="chip" disabled={!canSave || !name.trim()}>
+          Save calculation
+        </button>
+      </form>
+      {!canSave ? <p className="mb-3 text-xs text-fog">Evaluate the current expression before saving it.</p> : null}
+      {rows.length === 0 ? (
+        <p className="panel p-3 text-sm text-fog">Saved formulas will stay on this device.</p>
+      ) : (
+        <ul className="grid gap-2 sm:grid-cols-2">
+          {rows.map((row) => (
+            <li key={row.id} className="panel flex min-w-0 items-stretch gap-2 p-2">
+              <button type="button" className="min-w-0 flex-1 px-2 py-1 text-left" onClick={() => onLoad(row)}>
+                <span className="block truncate text-sm text-paper">{row.name}</span>
+                <span className="block truncate text-xs text-fog">{row.expr}</span>
+                <span className="font-display block text-xl text-paper tabular-nums">{row.result}</span>
+              </button>
+              <button
+                type="button"
+                className="chip self-center px-3"
+                aria-label={`Remove saved calculation ${row.name}`}
+                onClick={() => onRemove(row.id)}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
